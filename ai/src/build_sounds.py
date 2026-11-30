@@ -2,6 +2,7 @@
 
     cd ai && python -m src.build_sounds --csv data/sounds.csv --app ../app
     cd ai && python -m src.build_sounds --synthetic      # 출력은 ai/out/
+    cd ai && python -m src.build_sounds --csv data/sounds.csv --app ../app --add  # 새 id만 더함
 
 설계: docs/context/pipeline-design.md. 계약: docs/context/contracts.md C1~C4.
 """
@@ -332,8 +333,10 @@ def validate_library(lib: dict, synthetic: bool) -> None:
             fail("계열마다 3개 이상", g)
 
 
-def build(items: list[tuple[dict, np.ndarray, int]], synthetic: bool) -> tuple[dict, dict[str, np.ndarray]]:
-    sounds, waves = [], {}
+def build(items: list[tuple[dict, np.ndarray, int]], synthetic: bool,
+          keep: list[dict] = ()) -> tuple[dict, dict[str, np.ndarray]]:
+    """keep: 다시 분석하지 않고 그대로 넣을 기존 소리(--add). 특징은 고정 기준이라 다른 소리에 따라 바뀌지 않는다."""
+    sounds, waves = list(keep), {}
     for row, y, sr in sorted(items, key=lambda it: it[0]["id"]):
         try:
             sound, y44 = analyze(row, y, sr)
@@ -342,6 +345,7 @@ def build(items: list[tuple[dict, np.ndarray, int]], synthetic: bool) -> tuple[d
             raise ValueError(msg if msg.startswith(f"{row['id']}:") else f"{row['id']}: {msg}") from e
         sounds.append(sound)
         waves[sound["id"]] = y44
+    sounds.sort(key=lambda s: s["id"])
     lib = {
         "schemaVersion": 2,
         "generatedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -366,14 +370,19 @@ def _mp3_bytes(y44: np.ndarray) -> bytes:
 
 def write_outputs(lib: dict, waves: dict[str, np.ndarray], root: Path) -> None:
     mp3 = {sid: _mp3_bytes(y) for sid, y in waves.items()}
-    total = sum(map(len, mp3.values()))
+    data, sounds_dir = root / "src" / "data", root / "assets" / "sounds"
+    ids = {s["id"] for s in lib["sounds"]}
+    kept = [sounds_dir / f"{sid}.mp3" for sid in ids - mp3.keys()]  # --add로 그대로 두는 파일
+    missing = [p.stem for p in kept if not p.exists()]
+    if missing:
+        raise ValueError(f"그대로 둘 소리 파일 없음: {', '.join(sorted(missing))}")
+    total = sum(map(len, mp3.values())) + sum(p.stat().st_size for p in kept)
     if total > MAX_TOTAL_BYTES:
         raise ValueError(f"소리 파일 전체 10 MB 초과: {total / 1e6:.1f} MB")
-    data, sounds_dir = root / "src" / "data", root / "assets" / "sounds"
     data.mkdir(parents=True, exist_ok=True)
     sounds_dir.mkdir(parents=True, exist_ok=True)
     for old in sounds_dir.glob("*.mp3"):  # 목록에서 빠진 소리의 파일은 지운다(파이프라인 출력 폴더)
-        if old.stem not in mp3:
+        if old.stem not in ids:
             old.unlink()
     for sid, b in mp3.items():
         (sounds_dir / f"{sid}.mp3").write_bytes(b)
@@ -464,20 +473,28 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--csv", type=Path, default=AI_DIR / "data" / "sounds.csv")
     p.add_argument("--app", type=Path, default=AI_DIR.parent / "app")
     p.add_argument("--synthetic", action="store_true", help="합성 소리로 실행. 출력은 ai/out/")
+    p.add_argument("--add", action="store_true",
+                   help="앱 sounds.json에 이미 있는 소리는 그대로 두고(원본 불필요) 새 id만 분석해 더한다")
     args = p.parse_args(argv)
+    keep: list[dict] = []
     try:
         if args.synthetic:
             items, root = synthetic_rows(), AI_DIR / "out"
         else:
             sounds_dir = args.csv.parent / "sounds"
+            if args.add:
+                keep = json.loads((args.app / "src" / "data" / "sounds.json").read_text(encoding="utf-8"))["sounds"]
+            known = {s["id"] for s in keep}
             items = []
             for r in read_csv(args.csv):
+                if r["id"] in known:
+                    continue
                 try:
                     items.append((r, *load_audio(sounds_dir / r["file"])))
                 except Exception as e:
                     raise ValueError(f"{r['id']}: 읽기 실패({r['file']}): {e}") from e
             root = args.app
-        lib, waves = build(items, args.synthetic)
+        lib, waves = build(items, args.synthetic, keep)
         write_outputs(lib, waves, root)
         write_report(lib, AI_DIR / "reports", e2_scores())
     except ValueError as e:
