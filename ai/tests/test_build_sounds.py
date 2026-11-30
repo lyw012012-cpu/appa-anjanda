@@ -261,6 +261,31 @@ def test_invalid_writes_nothing(tmp_path, fake_yamnet):
     assert not app.exists() or not any(app.rglob("*"))
 
 
+def test_add_keeps_existing_untouched(tmp_path, fake_yamnet, monkeypatch):
+    monkeypatch.setattr(bs, "AI_DIR", tmp_path)  # 보고서도 tmp로
+    (tmp_path / "sounds").mkdir()
+    rows = [("a", sine(440)), ("b", sine(660)), ("c", sine(880))]
+    for sid, y in rows:
+        sf.write(tmp_path / "sounds" / f"{sid}.wav", y, SR)
+    csv_path, app = tmp_path / "sounds.csv", tmp_path / "app"
+    lines = [f"{sid},{sid}.wav,{sid},beep,{int(sid == 'a')},CC0,-" for sid, _ in rows]
+    csv_path.write_text(HEADER + "\n".join(lines) + "\n", encoding="utf-8")
+    assert bs.main(["--csv", str(csv_path), "--app", str(app)]) == 0
+    json_path, mp3_dir = app / "src" / "data" / "sounds.json", app / "assets" / "sounds"
+    before = json.loads(json_path.read_text(encoding="utf-8"))["sounds"]
+    old_mp3 = {p.name: p.read_bytes() for p in mp3_dir.glob("*.mp3")}
+
+    for sid, _ in rows:  # 원본이 없는 PC처럼 기존 wav를 지운다
+        (tmp_path / "sounds" / f"{sid}.wav").unlink()
+    sf.write(tmp_path / "sounds" / "d.wav", square(520), SR)
+    csv_path.write_text(csv_path.read_text(encoding="utf-8") + "d,d.wav,d,beep,0,CC0,-\n", encoding="utf-8")
+    assert bs.main(["--csv", str(csv_path), "--app", str(app), "--add"]) == 0
+
+    after = json.loads(json_path.read_text(encoding="utf-8"))["sounds"]
+    assert [s["id"] for s in after] == ["a", "b", "c", "d"] and after[:3] == before
+    assert all((mp3_dir / n).read_bytes() == b for n, b in old_mp3.items()) and (mp3_dir / "d.mp3").exists()
+
+
 def test_synthetic_goes_to_out(tmp_path, fake_yamnet, monkeypatch):
     monkeypatch.setattr(bs, "AI_DIR", tmp_path)
     app = tmp_path / "app"
