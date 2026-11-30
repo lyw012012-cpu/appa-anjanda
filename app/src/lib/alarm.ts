@@ -217,6 +217,15 @@ export async function cancelAlarm(alarmId: AlarmId): Promise<void> {
     if (a.metadata?.alarmId === alarmId) await AlarmScheduler.cancelAlarmAsync(a.id);
 }
 
+/** 목록(known)에 없는 우리 알람의 예약을 지운다(삭제 도중 앱이 꺼진 경우). 지금 울리는 것·메타데이터 없는 예약은 남긴다 */
+export async function cancelUnknownAlarms(known: Set<AlarmId>): Promise<void> {
+  const ringing = (await AlarmScheduler.getCurrentAlarmContextAsync())?.id;
+  for (const a of await AlarmScheduler.getScheduledAlarmsAsync()) {
+    const id = a.metadata?.alarmId;
+    if (typeof id === 'string' && !known.has(id) && a.id !== ringing) await AlarmScheduler.cancelAlarmAsync(a.id);
+  }
+}
+
 /** 울리는 알람(라이브러리 ID)의 우리 알람 ID·예약 시각, 재확인(followUp)인지. 우리 예약이 아니면(옛 테스트 알람) alarmId는 라이브러리 ID */
 export async function ringingInfo(
   nativeId: string,
