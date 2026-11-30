@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { loadSoundLibrary } from '@/lib/sound-library';
+import { color, font, space } from '@/theme';
 
 // I-5 확인용 화면: 앱 시작 때 읽어 검사한 소리 목록(제목·계열·520 닮음·음높이·거슬림).
 export default function SoundsScreen() {
@@ -42,11 +43,11 @@ export default function SoundsScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { padding: 16, gap: 6 },
-  title: { fontSize: 18, fontWeight: '600', marginBottom: 8 },
-  row: { flexDirection: 'row', gap: 8 },
-  head: { borderBottomWidth: 1, borderColor: '#999', paddingBottom: 4 },
-  cell: { width: 56, fontSize: 12 },
+  container: { padding: space.l, gap: 6 },
+  title: { fontSize: font.title, fontWeight: '700', color: color.text, marginBottom: space.s },
+  row: { flexDirection: 'row', gap: space.s, paddingVertical: 6, borderBottomWidth: 1, borderColor: color.border },
+  head: { borderBottomWidth: 1.5, borderColor: color.text, backgroundColor: color.cream },
+  cell: { width: 56, fontSize: 12, color: color.text },
   name: { flex: 1, width: undefined },
-  error: { padding: 16, color: '#b00020' },
+  error: { padding: space.l, color: color.danger },
 });
