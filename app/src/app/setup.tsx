@@ -9,12 +9,25 @@ import { useAlarmStore } from '@/stores/alarm-store';
 import { armAlarm, getLibrary } from '@/stores/orchestrator';
 import { getSettings, updateSettings } from '@/stores/settings-store';
 import { cats, color, font, radius, space } from '@/theme';
+import type { SoundGroup } from '@/types/contracts';
 
-// 처음 설정(I-8, C12): 계열 대표 소리를 들어 보고 고르기(서로 다른 계열 2개 이상 권장), 시작 음량.
+// 처음 설정(I-8, C12): 모든 소리를 계열별로(대표 소리 먼저) 들어 보고 고르기(서로 다른 계열 2개 이상 권장), 시작 음량.
 const VOLUMES = [0.3, 0.5, 0.7];
+const GROUP_NAMES: Record<SoundGroup, string> = {
+  bell: '종소리',
+  melody: '멜로디',
+  beep: '삐삐 소리',
+  nature: '자연의 소리',
+  voice: '목소리',
+  other: '그 밖의 소리',
+};
 
 export default function SetupScreen() {
-  const reps = getLibrary().sounds.filter((s) => s.groupRep);
+  const sounds = getLibrary().sounds;
+  const reps = sounds.filter((s) => s.groupRep);
+  const sections = (Object.keys(GROUP_NAMES) as SoundGroup[])
+    .map((g) => ({ g, list: sounds.filter((s) => s.group === g).sort((a, b) => Number(b.groupRep) - Number(a.groupRep)) }))
+    .filter((x) => x.list.length > 0);
   const [chosen, setChosen] = useState<string[]>(getSettings().chosen);
   const [volume, setVolume] = useState(getSettings().startVolume);
   const player = useRef<AudioPlayer | null>(null);
@@ -29,7 +42,7 @@ export default function SetupScreen() {
   };
 
   const toggle = (id: string) => setChosen((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
-  const groups = new Set(reps.filter((s) => chosen.includes(s.id)).map((s) => s.group));
+  const groups = new Set(sounds.filter((s) => chosen.includes(s.id)).map((s) => s.group));
 
   const save = async () => {
     player.current?.pause();
@@ -47,26 +60,33 @@ export default function SetupScreen() {
         </View>
         <CatBadge source={cats.walk} size={88} label="노란 고양이" />
       </View>
-      {reps.map((s) => {
-        const on = chosen.includes(s.id);
-        return (
-          <View key={s.id} style={[styles.item, on && styles.itemOn]}>
-            <AppButton title="▶ 듣기" onPress={() => listen(s.id, volume)} accessibilityLabel={`${s.title} 듣기`} />
-            <Pressable
-              style={styles.pick}
-              onPress={() => toggle(s.id)}
-              accessibilityRole="checkbox"
-              accessibilityState={{ checked: on }}
-            >
-              <View style={styles.grow}>
-                <Text style={styles.name}>{s.title}</Text>
-                <Text style={styles.small}>{s.group}</Text>
+      {sections.map(({ g, list }) => (
+        <View key={g} style={styles.section}>
+          <Text style={styles.groupTitle}>
+            {GROUP_NAMES[g]} <Text style={styles.small}>{list.length}개</Text>
+          </Text>
+          {list.map((s) => {
+            const on = chosen.includes(s.id);
+            return (
+              <View key={s.id} style={[styles.item, on && styles.itemOn]}>
+                <AppButton title="▶ 듣기" onPress={() => listen(s.id, volume)} accessibilityLabel={`${s.title} 듣기`} />
+                <Pressable
+                  style={styles.pick}
+                  onPress={() => toggle(s.id)}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: on }}
+                >
+                  <View style={styles.grow}>
+                    <Text style={styles.name}>{s.title}</Text>
+                    {s.groupRep && <Text style={styles.small}>대표 소리</Text>}
+                  </View>
+                  <View style={[styles.check, on && styles.checkOn]}>{on && <Text style={styles.checkMark}>✓</Text>}</View>
+                </Pressable>
               </View>
-              <View style={[styles.check, on && styles.checkOn]}>{on && <Text style={styles.checkMark}>✓</Text>}</View>
-            </Pressable>
-          </View>
-        );
-      })}
+            );
+          })}
+        </View>
+      ))}
       {chosen.length > 0 && groups.size < 2 && (
         <Card tone="cheek">
           <Text style={styles.body}>다른 종류도 하나 더 고르면 좋아요</Text>
@@ -101,6 +121,8 @@ const styles = StyleSheet.create({
   title: { fontSize: font.title, fontWeight: '700', color: color.text, marginTop: space.s },
   row: { flexDirection: 'row', gap: space.s, alignItems: 'center' },
   grow: { flex: 1 },
+  section: { gap: space.s },
+  groupTitle: { fontSize: font.body, fontWeight: '700', color: color.text, marginTop: space.s },
   item: {
     flexDirection: 'row',
     alignItems: 'center',
