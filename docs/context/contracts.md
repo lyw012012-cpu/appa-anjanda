@@ -524,7 +524,7 @@ service cloud.firestore {
 
 | 화면에 보일 것 | 어디서 |
 |---|---|
-| 처음 설정: 계열 대표 소리 고르기(서로 다른 계열 2개 이상 권장), 시작 음량 | `groupRep`인 소리, `updateSettings` |
+| 처음 설정: 라이브러리의 모든 소리를 계열별로 묶어 보여 주고(계열마다 `groupRep`인 소리를 맨 앞에) 고르기(서로 다른 계열 2개 이상 권장), 시작 음량 | `getLibrary().sounds`, `updateSettings` |
 | 알람 목록·시각·켜짐 | `useAlarmStore` → `Alarm` |
 | 다음 알람의 소리 3개와 음량 | `pending[alarmId].stages` → `title`·`volume` |
 | 이유 한 줄 | `pending[alarmId].reason`(C8 규칙 13) |
