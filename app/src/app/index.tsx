@@ -12,7 +12,7 @@ import {
 } from '@/lib/alarm';
 import { useAlarmStore } from '@/stores/alarm-store';
 import { clearEvents, syncPending, useEventStore } from '@/stores/event-store';
-import { armAlarm, getLibrary, usePendingStore } from '@/stores/orchestrator';
+import { armAlarm, deleteAlarm, getLibrary, usePendingStore } from '@/stores/orchestrator';
 import type { Alarm } from '@/types/contracts';
 
 // 첫 화면(I-8): 권한, 알람 목록(다음 소리 3개와 이유), 알람 추가, 기록 수.
@@ -55,8 +55,12 @@ export default function HomeScreen() {
   };
 
   const remove = async (a: Alarm) => {
-    useAlarmStore.getState().removeAlarm(a.id);
-    await armAlarm({ ...a, enabled: false }); // 예약·계획 지우기
+    try {
+      await deleteAlarm(a); // 예약을 먼저 지우고 목록에서 뺀다
+      setLog(`${a.time} 알람 삭제`);
+    } catch (e) {
+      setLog(`삭제 실패(예약이 남아 있어요, 다시 눌러 주세요): ${e}`);
+    }
   };
 
   const titleOf = (id: string) => getLibrary().sounds.find((s) => s.id === id)?.title ?? id;

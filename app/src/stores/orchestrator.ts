@@ -8,6 +8,7 @@ import { alarmConfig, recommendConfig } from '@/config';
 import {
   armedAlarmIds,
   cancelAlarm,
+  cancelUnknownAlarms,
   finishAlarm,
   nextOccurrence,
   reconcile,
@@ -226,6 +227,12 @@ export async function armAlarm(alarm: Alarm): Promise<void> {
   }
 }
 
+/** 알람 삭제: 예약(처음 울림·스누즈 대기·재확인)을 먼저 지우고, 성공하면 목록에서 뺀다. 실패하면 던지고 목록에 남긴다(C5 5) */
+export async function deleteAlarm(alarm: Alarm): Promise<void> {
+  await armAlarm({ ...alarm, enabled: false });
+  useAlarmStore.getState().removeAlarm(alarm.id);
+}
+
 type Persisted = { persist: { hasHydrated: () => boolean; onFinishHydration: (fn: () => void) => () => void } };
 const whenHydrated = (s: Persisted) =>
   s.persist.hasHydrated()
@@ -250,6 +257,8 @@ export async function onAppStart(): Promise<void> {
   for (const r of await reconcile(toIsoLocal(Date.now()))) await handleOutcome(r);
   void syncPending();
   // 앱이 꺼진 채 기본 알람음으로 끝난 울림은 handleOutcome이 없어 다음 예약이 빠진다. 울리는 중인 알람은 건드리지 않는다
+  const alarms = useAlarmStore.getState().alarms;
+  await cancelUnknownAlarms(new Set(alarms.map((a) => a.id))); // 삭제한 알람의 남은 예약(C5 5)
   const armed = await armedAlarmIds();
-  for (const a of useAlarmStore.getState().alarms) if (a.enabled && !armed.has(a.id)) await armAlarm(a);
+  for (const a of alarms) if (a.enabled && !armed.has(a.id)) await armAlarm(a);
 }
