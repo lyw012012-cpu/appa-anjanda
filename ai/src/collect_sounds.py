@@ -3,6 +3,10 @@
     cd ai && python -m src.collect_sounds            # 받은 파일은 다시 받지 않는다
     cd ai && python -m src.build_sounds --csv data/sounds.csv --app ../app
 
+    # 원본이 없는 PC에서 새 소리만 더할 때
+    cd ai && python -m src.collect_sounds --skip-missing
+    cd ai && python -m src.build_sounds --csv data/sounds.csv --app ../app --add
+
 - 바탕 음원은 팀원이 모은 Pixabay 파일(ai/data/library/, 팀 드라이브로 공유). 라이선스 Pixabay Content License.
 - Commons 소리도 받을 수 있다(지금 목록에는 없음). Commons 라이선스는 실행할 때마다 API로 다시 읽고,
   ALLOWED_LICENSES 밖이면(예: CC BY-SA — 앱에 넣으면 같은 조건 공유 의무) 그 id를 적고 멈춘다.
@@ -93,11 +97,86 @@ def triple_beep(freq: float = 1000.0, sec: float = 10.0) -> np.ndarray:
     return (np.sin(2 * np.pi * freq * t) * gate).astype(np.float32)
 
 
+# ── 합성 음악 (자체 작곡: 흔한 화성 진행·5음 음계로 새로 쓴 짧은 곡. 기존 곡을 옮기지 않는다) ──
+
+
+def _midi(n: int) -> float:
+    return 440.0 * 2 ** ((n - 69) / 12)
+
+
+def _note(freq: float, sec: float, partials: tuple[tuple[float, float], ...], decay: float,
+          attack: float = 0.005, vibrato: float = 0.0) -> np.ndarray:
+    """배음(배수, 세기) 합 × 지수 감쇠. vibrato는 5 Hz 음높이 흔들림 폭(비율)."""
+    t = _t(sec)
+    wob = vibrato * np.sin(2 * np.pi * 5 * t) / (2 * np.pi * 5)
+    y = sum(a * np.sin(2 * np.pi * freq * m * (t + wob)) for m, a in partials)
+    env = np.exp(-decay * t) * np.minimum(1, t / attack) * np.minimum(1, (sec - t) / 0.03)
+    return (y * env).astype(np.float32)
+
+
+def _play(score: list[tuple[float, int | tuple[int, ...]]], beat: float, voice, sec: float) -> np.ndarray:
+    """score: (시작 박, MIDI 음 또는 음 묶음) 목록 → sec초 파형. voice(freq)가 한 음을 만든다."""
+    y = np.zeros(int(sec * SR), dtype=np.float32)
+    for start, notes in score:
+        for n in notes if isinstance(notes, tuple) else (notes,):
+            a = int(start * beat * SR)
+            v = voice(_midi(n))[: max(0, len(y) - a)]
+            y[a : a + len(v)] += v
+    return (y / np.abs(y).max()).astype(np.float32)
+
+
+def music_box() -> np.ndarray:
+    """오르골 3/4박 왈츠(C장조): 마디 첫 박 낮은 음 + 위 3음. 빗살 소리처럼 배음이 정수배가 아님."""
+    bars = [(48, (72, 76, 79)), (45, (81, 79, 76)), (41, (77, 81, 84)), (43, (79, 76, 74)),
+            (48, (76, 79, 84)), (45, (84, 81, 76)), (43, (74, 77, 79)), (48, (76, 72, 72))]
+    score = []
+    for i, (bass, top) in enumerate(bars):
+        score += [(i * 3, bass + 12)] + [(i * 3 + k, n) for k, n in enumerate(top)]
+    voice = lambda f: _note(f, 1.6, ((1, 1.0), (2.76, 0.3), (5.4, 0.1)), decay=3.0)  # noqa: E731
+    return _play(score, 0.42, voice, 11.0)
+
+
+def piano_arpeggio() -> np.ndarray:
+    """피아노 분산화음 C–Am–F–G 두 번(한 화음에 4음씩 올라감)."""
+    chords = [(48, 52, 55, 60), (45, 48, 52, 57), (41, 45, 48, 53), (43, 47, 50, 55)] * 2
+    score = [(i * 4 + k, n) for i, ch in enumerate(chords) for k, n in enumerate(ch)]
+    voice = lambda f: _note(f, 2.0, ((1, 1.0), (2, 0.5), (3, 0.25), (4, 0.12)), decay=2.0, attack=0.003)  # noqa: E731
+    return _play(score, 0.3, voice, 11.0)
+
+
+def kalimba() -> np.ndarray:
+    """칼림바 5음 음계(C D E G A) 노래. 칼림바 특유의 높은 비정수 배음."""
+    line = [76, 79, 81, 79, 76, 74, 72, 74, 76, 79, 84, 81, 79, 76, 74, 76]
+    score = [(i, n) for i, n in enumerate(line * 2)]
+    voice = lambda f: _note(f, 1.2, ((1, 1.0), (5.95, 0.15)), decay=4.0)  # noqa: E731
+    return _play(score, 0.27, voice, 10.0)
+
+
+def flute() -> np.ndarray:
+    """아침 플루트(G장조): 천천히 올라갔다 내려오는 선율, 떨림 있는 긴 음."""
+    line = [67, 69, 71, 74, 76, 74, 71, 69, 67, 71, 74, 79, 76, 74, 71, 67]
+    voice = lambda f: _note(f, 0.62, ((1, 1.0), (2, 0.2), (3, 0.05)), decay=0.5, attack=0.08, vibrato=0.006)  # noqa: E731
+    return _play(list(enumerate(line)), 0.55, voice, 9.5)
+
+
+def guitar_strum() -> np.ndarray:
+    """통기타 G–C–D–G, 한 화음을 4번씩 위에서 아래로 긁음(줄마다 15 ms 늦게)."""
+    chords = [(43, 47, 50, 55, 59, 67), (48, 52, 55, 60, 64), (50, 57, 62, 66), (43, 47, 50, 55, 59, 67)]
+    score = [(i * 4 + b + k * 0.025, n) for i, ch in enumerate(chords) for b in range(4) for k, n in enumerate(ch)]
+    voice = lambda f: _note(f, 1.4, ((1, 1.0), (2, 0.6), (3, 0.35), (4, 0.2), (5, 0.1)), decay=3.0, attack=0.002)  # noqa: E731
+    return _play(score, 0.6, voice, 10.5)
+
+
 SYNTH = {
     "chime_ceg": lambda: chime(10.0),
     "arpeggio_marimba": arpeggio,
     "beep_square_520": lambda: beep(520, sec=10.0),
     "beep_triple_1k": triple_beep,
+    "melody_music_box": music_box,
+    "melody_piano_arp": piano_arpeggio,
+    "melody_kalimba": kalimba,
+    "melody_flute": flute,
+    "melody_guitar_strum": guitar_strum,
 }
 
 # ── 목록 (group은 YAMNet 상위 분류와 멜로디 정도로 붙인 초안. 듣고 고친다) ──
@@ -136,6 +215,12 @@ ENTRIES: tuple[Entry, ...] = (
     Entry("melody_glock_d", "글로켄 알림 4", "melody", local="universfield-new-notification-042-493470.mp3"),
     Entry("melody_marimba", "마림바 알림", "melody", local="universfield-new-notification-057-494255.mp3"),
     Entry("melody_instrument", "악기 알림", "melody", local="universfield-new-notification-07-210334.mp3"),
+    # 음악 (자체 작곡 합성. YAMNet 상위 분류가 Music 계열이고 음이 계속 바뀌어 멜로디 계열)
+    Entry("melody_music_box", "오르골 왈츠", "melody"),
+    Entry("melody_piano_arp", "피아노 분산화음", "melody"),
+    Entry("melody_kalimba", "칼림바 노래", "melody"),
+    Entry("melody_flute", "아침 플루트", "melody"),
+    Entry("melody_guitar_strum", "통기타 스트럼", "melody"),
     # 삑 (Beep·Telephone·Sonar) + 합성
     Entry("beep_soft", "부드러운 삑", "beep", local="universfield-new-notification-014-363678.mp3", rep=True),
     Entry("beep_phone", "전화 알림음", "beep", local="universfield-new-notification-012-363675.mp3"),
@@ -280,7 +365,7 @@ def write_credits(rows: list[dict], path: Path) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def collect(entries: tuple[Entry, ...], data_dir: Path, offline: bool = False) -> list[dict]:
+def collect(entries: tuple[Entry, ...], data_dir: Path, offline: bool = False, skip_missing: bool = False) -> list[dict]:
     validate_entries(entries)
     sounds_dir, raw_dir = data_dir / "sounds", data_dir / "raw"
     sounds_dir.mkdir(parents=True, exist_ok=True)
@@ -293,10 +378,13 @@ def collect(entries: tuple[Entry, ...], data_dir: Path, offline: bool = False) -
         dest = sounds_dir / f"{e.id}.wav"
         if e.local:
             src = data_dir / "library" / e.local
-            if not src.exists():
+            if src.exists():
+                y, sr = sf.read(src, dtype="float32", always_2d=True)
+                sf.write(dest, clip(y.mean(axis=1), sr, e.start), sr, subtype="PCM_16")
+            elif skip_missing:  # 목록 줄은 남긴다. build_sounds --add가 앱에 이미 있는 소리는 그대로 쓴다
+                print(f"  원본 없음, 건너뜀: {e.id}")
+            else:
                 raise ValueError(f"{e.id}: 파일 없음 ai/data/library/{e.local} (팀 드라이브에서 받기)")
-            y, sr = sf.read(src, dtype="float32", always_2d=True)
-            sf.write(dest, clip(y.mean(axis=1), sr, e.start), sr, subtype="PCM_16")
             lic, url, artist = PIXABAY_LICENSE, *pixabay_source(e.local)
         elif e.commons is None:
             sf.write(dest, SYNTH[e.id](), SR, subtype="PCM_16")
@@ -326,9 +414,10 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="소리 목록 → ai/data/sounds/ + sounds.csv + 출처 표")
     p.add_argument("--data", type=Path, default=AI_DIR / "data")
     p.add_argument("--credits", type=Path, default=AI_DIR / "reports" / "sound_credits.md")
+    p.add_argument("--skip-missing", action="store_true", help="ai/data/library/에 없는 원본은 건너뜀(build_sounds --add와 함께)")
     args = p.parse_args(argv)
     try:
-        rows = collect(ENTRIES, args.data)
+        rows = collect(ENTRIES, args.data, skip_missing=args.skip_missing)
     except (ValueError, OSError) as e:
         print(f"실패 — {e}", file=sys.stderr)
         return 1

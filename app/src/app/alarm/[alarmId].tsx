@@ -1,7 +1,8 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { Button, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
+import { AppButton, CatBadge } from '@/components/ui';
 import { alarmConfig } from '@/config';
 import { soundAssets } from '@/data/sound-assets';
 import {
@@ -31,6 +32,7 @@ import {
 } from '@/stores/orchestrator';
 import { getEvents } from '@/stores/event-store';
 import { getSettings, updateSettings } from '@/stores/settings-store';
+import { cats, color, font, space } from '@/theme';
 import type { PlayedStage, Stage, StateAnswer } from '@/types/contracts';
 
 // 알람 울림 화면(C5 재생 순서, C6 판정, C12). 라우트 값은 라이브러리 알람 ID.
@@ -40,6 +42,7 @@ import type { PlayedStage, Stage, StateAnswer } from '@/types/contracts';
 // 재확인(followUp): 1단계 소리를 작게 틀고 "일어났어요"를 기다린다. ASK_SEC 안에 안 누르면 응답 없음 → 기본 알람음.
 const HOLD_SEC = 30;
 const HOLD_RENEW_MS = 20_000;
+const VOLUME_PIN_MS = 1_000; // 울리는 동안 볼륨 버튼으로 줄여도 이 안에 최대로 되돌린다(C5)
 const ASK_SEC = 60; // 상태 질문·재확인을 기다리는 시간 [가설](C10)
 
 type Phase = 'loading' | 'ringing' | 'asking' | 'recheck' | 'recheck_missed' | 'done';
@@ -71,6 +74,12 @@ export default function AlarmScreen() {
   const finished = useRef(false);
   const phaseRef = useRef<Phase>('loading'); // 비동기 catch에서 읽는 울림 종류
   const giveUpTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pin = useRef<ReturnType<typeof setInterval> | undefined>(undefined); // 미디어 볼륨 고정
+  // 앱 소리를 멈출 때마다: 볼륨 고정을 풀고 원래 볼륨으로
+  const unpinVolume = () => {
+    clearInterval(pin.current);
+    restoreMediaVolume();
+  };
 
   const currentIndex = () => base.current + (seq.current?.currentStep() ?? 0);
   // 끝나면 첫 화면으로. 재확인·스누즈가 다시 울릴 때 이 화면이 남아 있으면 새로 열리지 않기 때문(_layout)
@@ -167,10 +176,8 @@ export default function AlarmScreen() {
       setInfo(
         demo ? plan.reason : `${held ? '기본 알람음 hold 중' : '기본 알람음 hold 실패'} · 미디어 볼륨 ${volume}\n${plan.reason}`,
       );
-      renew = setInterval(() => {
-        raiseMediaVolume(); // 잠결에 볼륨을 내렸으면 다시 올린다
-        hold();
-      }, HOLD_RENEW_MS);
+      renew = setInterval(hold, HOLD_RENEW_MS);
+      pin.current = setInterval(raiseMediaVolume, VOLUME_PIN_MS); // 잠결에 볼륨을 내렸으면 바로 다시 올린다
       const handle = await playSequence(steps.current.slice(base.current), (j) => {
         const i = base.current + j;
         if (j > 0 && r.kind !== 'recheck') closeStage(i - 1, 'next');
@@ -178,7 +185,7 @@ export default function AlarmScreen() {
         setStep(i);
         if (i >= steps.current.length) {
           clearInterval(renew);
-          restoreMediaVolume(); // 안전장치는 알람 볼륨으로 울린다
+          unpinVolume(); // 안전장치는 알람 볼륨으로 울린다
           release();
           if (r.kind === 'recheck') {
             // 재확인에 응답 없음 → 다시 잠듦으로 기록하고 기본 알람음으로 깨운다(C5)
@@ -195,7 +202,7 @@ export default function AlarmScreen() {
     })().catch((e) => {
       // 소리 로드 실패 등: 앱 소리를 포기하고 기본 알람음(안전장치)으로. 알람은 실패해도 울려야 한다
       clearInterval(renew);
-      restoreMediaVolume();
+      unpinVolume();
       release();
       if (cancelled) return;
       setInfo(`앱 소리 실패 → 기본 알람음: ${e}`);
@@ -211,7 +218,7 @@ export default function AlarmScreen() {
       clearInterval(renew);
       clearTimeout(giveUpTimer.current);
       seq.current?.stop();
-      restoreMediaVolume();
+      unpinVolume();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nativeId, demoKind]);
@@ -223,7 +230,7 @@ export default function AlarmScreen() {
   const stopRinging = () => {
     clearTimeout(giveUpTimer.current);
     seq.current?.stop();
-    restoreMediaVolume();
+    unpinVolume();
   };
 
   const dismiss = () => {
@@ -284,46 +291,105 @@ export default function AlarmScreen() {
   };
 
   const current = view[step];
+  const now = new Date();
+  const clock = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`; // 단계가 바뀔 때 다시 그려짐
+  const cat = <CatBadge source={cats.sit} size={148} label="노란 고양이" />;
   return (
     <View style={styles.container}>
       {phase === 'ringing' && (
         <>
-          <Text style={styles.big}>⏰ {current ? `${step + 1}단계` : '안전장치'}</Text>
-          {current && <Text style={styles.center}>{current.title}</Text>}
-          <Button title="끄기" onPress={dismiss} />
-          <Button title={`스누즈 ${alarmConfig.snoozeMin}분`} onPress={doSnooze} />
-          {current && <Button title="다음부터 이 소리 빼기" onPress={excludeCurrent} />}
+          <View style={styles.top}>
+            <Text style={styles.sub}>{current ? `${step + 1}단계 / ${view.length}` : '안전장치'}</Text>
+            <View style={styles.bars} accessibilityElementsHidden>
+              {view.map((s, i) => (
+                <View key={s.soundId + i} style={[styles.bar, i <= step && styles.barOn]} />
+              ))}
+            </View>
+          </View>
+          <View style={styles.middle}>
+            {cat}
+            <Text style={styles.clock}>{clock}</Text>
+            {current && <Text style={styles.title}>{current.title}</Text>}
+            {current && step < view.length - 1 && (
+              <Text style={styles.sub}>{alarmConfig.stageSec}초 뒤 다른 소리로 바뀌어요</Text>
+            )}
+          </View>
+          <View style={styles.actions}>
+            <AppButton title="끄기" variant="night" large onPress={dismiss} />
+            <AppButton title={`스누즈 ${alarmConfig.snoozeMin}분`} variant="nightOutline" onPress={doSnooze} />
+            {current && <AppButton title="다음부터 이 소리 빼기" variant="nightLink" onPress={excludeCurrent} />}
+          </View>
         </>
       )}
       {phase === 'asking' && (
         <>
-          <Text style={styles.big}>지금 어떠세요?</Text>
-          <Button title="😴 아직 졸려요" onPress={() => answer('sleepy')} />
-          <Button title="🚶 일어나는 중이에요" onPress={() => answer('waking')} />
-          <Button title="☀️ 완전히 깼어요" onPress={() => answer('awake')} />
+          <View style={styles.middle}>
+            {cat}
+            <Text style={styles.big}>지금 어떠세요?</Text>
+            <Text style={styles.sub}>답에 따라 다시 확인하러 와요</Text>
+          </View>
+          <View style={styles.actions}>
+            <AppButton
+              title="아직 졸려요"
+              sub={`${alarmConfig.recheckSleepyMin}분 뒤 다시 확인`}
+              variant="nightOutline"
+              onPress={() => answer('sleepy')}
+            />
+            <AppButton
+              title="일어나는 중이에요"
+              sub={`${alarmConfig.recheckWakingMin}분 뒤 다시 확인`}
+              variant="nightOutline"
+              onPress={() => answer('waking')}
+            />
+            <AppButton title="완전히 깼어요" sub="여기서 끝" variant="night" onPress={() => answer('awake')} />
+            <Text style={styles.sub}>{ASK_SEC}초 안에 답이 없으면 {alarmConfig.recheckWakingMin}분 뒤 다시 확인해요</Text>
+          </View>
         </>
       )}
       {phase === 'recheck' && (
         <>
-          <Text style={styles.big}>일어나셨나요?</Text>
-          <Button title="✋ 일어났어요" onPress={recheckResponded} />
+          <View style={styles.middle}>
+            {cat}
+            <Text style={styles.big}>일어나셨나요?</Text>
+          </View>
+          <View style={styles.actions}>
+            <AppButton title="일어났어요" variant="night" large onPress={recheckResponded} />
+            <Text style={styles.sub}>답이 없으면 기본 알람음으로 깨워요</Text>
+          </View>
         </>
       )}
       {phase === 'recheck_missed' && (
         <>
-          <Text style={styles.big}>기본 알람음으로 깨워요</Text>
-          <Button title="끄기" onPress={() => finishAlarm(null).then(leave)} />
+          <View style={styles.middle}>
+            <Text style={styles.big}>기본 알람음으로 깨워요</Text>
+          </View>
+          <View style={styles.actions}>
+            <AppButton title="끄기" variant="night" large onPress={() => finishAlarm(null).then(leave)} />
+          </View>
         </>
       )}
-      {phase === 'done' && <Text style={styles.center}>저장하는 중…</Text>}
-      <Text style={styles.info}>{info}</Text>
+      {(phase === 'done' || phase === 'loading') && (
+        <View style={styles.middle}>
+          {cat}
+          <Text style={styles.sub}>{phase === 'done' ? '저장하는 중…' : '준비하는 중…'}</Text>
+        </View>
+      )}
+      {info ? <Text style={styles.info}>{info}</Text> : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, padding: 24, gap: 16, justifyContent: 'center' },
-  big: { fontSize: 28, fontWeight: '700', textAlign: 'center' },
-  center: { textAlign: 'center' },
-  info: { fontSize: 12, color: '#555' },
+  container: { flex: 1, padding: space.xl, gap: space.l, backgroundColor: color.night },
+  top: { alignItems: 'center', gap: space.s, paddingTop: space.l },
+  bars: { flexDirection: 'row', gap: 6, width: 150 },
+  bar: { flex: 1, height: 6, borderRadius: 3, backgroundColor: color.nightLine },
+  barOn: { backgroundColor: color.cream },
+  middle: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: space.m },
+  clock: { fontSize: font.huge, fontWeight: '700', color: color.nightText },
+  title: { fontSize: font.title, color: color.nightText, textAlign: 'center' },
+  big: { fontSize: font.big, fontWeight: '700', color: color.nightText, textAlign: 'center' },
+  sub: { fontSize: font.small + 1, color: color.nightSub, textAlign: 'center' },
+  actions: { gap: space.m, paddingBottom: space.l },
+  info: { fontSize: 12, color: color.nightSub },
 });

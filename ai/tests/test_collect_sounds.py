@@ -26,7 +26,7 @@ from src.reference_sounds import SR
 
 def test_manifest_follows_c1():
     validate_entries(ENTRIES)
-    assert 15 <= len(ENTRIES) <= 30
+    assert 15 <= len(ENTRIES) <= 40  # 2026-11-30 합성 음악 5개를 더해 35개(전체 10 MB 한도는 build_sounds가 본다)
     # I-3 할 일은 4~6계열이지만, 2026-11-18 팀원 결정으로 자연음 없이 3계열(벨·멜로디·삑)로 간다.
     # 자연음을 더하면 4로 되돌린다. C1 규칙(계열마다 3개 이상·대표 1개)은 validate_entries가 본다
     assert 3 <= len({e.group for e in ENTRIES}) <= 6

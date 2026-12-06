@@ -2,6 +2,8 @@
 
     cd ai && python -m src.build_sounds --csv data/sounds.csv --app ../app
     cd ai && python -m src.build_sounds --synthetic      # 출력은 ai/out/
+    cd ai && python -m src.build_sounds --csv data/sounds.csv --app ../app --add  # 새 id만 더함
+    cd ai && python -m src.build_sounds --app ../app --remaster  # 앱 mp3만 앱 음량으로 다시 키움
 
 설계: docs/context/pipeline-design.md. 계약: docs/context/contracts.md C1~C4.
 """
@@ -51,13 +53,17 @@ def active_rms_db(y: np.ndarray, sr: int) -> float:
     return float(20 * np.log10(np.sqrt(np.mean(active**2))))
 
 
+def _trim(y: np.ndarray) -> np.ndarray:
+    loud = np.flatnonzero(np.abs(y) >= np.abs(y).max() * 10 ** (-GATE_DB / 20))
+    return y[loud[0] : loud[-1] + 1]
+
+
 def normalize(y: np.ndarray, sr: int, sound_id: str) -> np.ndarray:
     y = np.asarray(y, dtype=np.float32)
     if not np.any(y):
         raise ValueError(f"{sound_id}: 소리가 없음")
     # 앞뒤 무음만 자른다(표본 단위). 삑-쉼 사이 쉼은 그대로 둔다
-    loud = np.flatnonzero(np.abs(y) >= np.abs(y).max() * 10 ** (-GATE_DB / 20))
-    y = y[loud[0] : loud[-1] + 1]
+    y = _trim(y)
     if len(y) < MIN_SEC * sr:
         raise ValueError(f"{sound_id}: 소리가 너무 짧음({len(y) / sr:.3f}초, 앞뒤 −40 dB 무음을 자른 뒤 {MIN_SEC}초 미만)")
     if len(y) > MAX_SEC * sr:
@@ -69,6 +75,31 @@ def normalize(y: np.ndarray, sr: int, sound_id: str) -> np.ndarray:
     if peak_db > PEAK_DB:
         y = y * 10 ** ((PEAK_DB - peak_db) / 20)
     return y.astype(np.float32)
+
+
+APP_RMS_DB = -12.0  # 앱 파일 음량(C3). 특징은 normalize(−20 dBFS) 파형으로 계산하고, 앱에 넣는 파일만 키운다
+LIMIT_WIN_SEC = 0.005
+
+
+def _limit(y: np.ndarray, sr: int) -> np.ndarray:
+    """피크를 −1 dBFS 아래로 누르는 리미터. 이득을 5 ms 창으로 부드럽게 바꿔 찌그러짐을 줄인다."""
+    from scipy.ndimage import maximum_filter1d, minimum_filter1d, uniform_filter1d
+
+    ceil = 10 ** (PEAK_DB / 20)
+    w = max(1, int(LIMIT_WIN_SEC * sr))
+    gain = np.minimum(1.0, ceil / np.maximum(maximum_filter1d(np.abs(y), 2 * w + 1), 1e-9))
+    gain = uniform_filter1d(minimum_filter1d(gain, 2 * w + 1), 2 * w + 1)
+    return np.clip(y * gain, -ceil, ceil).astype(np.float32)
+
+
+def master(y: np.ndarray, sr: int) -> np.ndarray:
+    """앱 파일용: 소리 나는 구간 RMS가 APP_RMS_DB가 되도록 키우고 리미터로 피크를 막는다.
+    한 번 더 해도 거의 같다(이미 목표면 이득 ≈ 0 dB)."""
+    g = 1.0
+    for _ in range(6):  # 리미터가 RMS를 깎으므로 몇 번 맞춘다
+        out = _limit(y * g, sr)
+        g *= 10 ** ((APP_RMS_DB - active_rms_db(out, sr)) / 20)
+    return out
 
 
 def two_rates(y: np.ndarray, sr: int) -> tuple[np.ndarray, np.ndarray]:
@@ -332,8 +363,10 @@ def validate_library(lib: dict, synthetic: bool) -> None:
             fail("계열마다 3개 이상", g)
 
 
-def build(items: list[tuple[dict, np.ndarray, int]], synthetic: bool) -> tuple[dict, dict[str, np.ndarray]]:
-    sounds, waves = [], {}
+def build(items: list[tuple[dict, np.ndarray, int]], synthetic: bool,
+          keep: list[dict] = ()) -> tuple[dict, dict[str, np.ndarray]]:
+    """keep: 다시 분석하지 않고 그대로 넣을 기존 소리(--add). 특징은 고정 기준이라 다른 소리에 따라 바뀌지 않는다."""
+    sounds, waves = list(keep), {}
     for row, y, sr in sorted(items, key=lambda it: it[0]["id"]):
         try:
             sound, y44 = analyze(row, y, sr)
@@ -342,6 +375,7 @@ def build(items: list[tuple[dict, np.ndarray, int]], synthetic: bool) -> tuple[d
             raise ValueError(msg if msg.startswith(f"{row['id']}:") else f"{row['id']}: {msg}") from e
         sounds.append(sound)
         waves[sound["id"]] = y44
+    sounds.sort(key=lambda s: s["id"])
     lib = {
         "schemaVersion": 2,
         "generatedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -365,15 +399,20 @@ def _mp3_bytes(y44: np.ndarray) -> bytes:
 
 
 def write_outputs(lib: dict, waves: dict[str, np.ndarray], root: Path) -> None:
-    mp3 = {sid: _mp3_bytes(y) for sid, y in waves.items()}
-    total = sum(map(len, mp3.values()))
+    mp3 = {sid: _mp3_bytes(master(y, SR_HI)) for sid, y in waves.items()}
+    data, sounds_dir = root / "src" / "data", root / "assets" / "sounds"
+    ids = {s["id"] for s in lib["sounds"]}
+    kept = [sounds_dir / f"{sid}.mp3" for sid in ids - mp3.keys()]  # --add로 그대로 두는 파일
+    missing = [p.stem for p in kept if not p.exists()]
+    if missing:
+        raise ValueError(f"그대로 둘 소리 파일 없음: {', '.join(sorted(missing))}")
+    total = sum(map(len, mp3.values())) + sum(p.stat().st_size for p in kept)
     if total > MAX_TOTAL_BYTES:
         raise ValueError(f"소리 파일 전체 10 MB 초과: {total / 1e6:.1f} MB")
-    data, sounds_dir = root / "src" / "data", root / "assets" / "sounds"
     data.mkdir(parents=True, exist_ok=True)
     sounds_dir.mkdir(parents=True, exist_ok=True)
     for old in sounds_dir.glob("*.mp3"):  # 목록에서 빠진 소리의 파일은 지운다(파이프라인 출력 폴더)
-        if old.stem not in mp3:
+        if old.stem not in ids:
             old.unlink()
     for sid, b in mp3.items():
         (sounds_dir / f"{sid}.mp3").write_bytes(b)
@@ -459,25 +498,53 @@ def write_report(lib: dict, report_dir: Path, e2: dict[str, dict[str, float]]) -
     (report_dir / "report.md").write_text("\n".join(md) + "\n", encoding="utf-8")
 
 
+def remaster(root: Path) -> int:
+    """원본 없이 앱에 있는 mp3를 다시 키운다(2026-12-07, −20 → −12 dBFS). sounds.json은 그대로:
+    특징은 −20 dBFS 파형으로 계산한 값이라 바뀌지 않는다. 이미 키운 파일은 건너뛴다(mp3를 거듭 인코딩하지 않게)."""
+    n = 0
+    for p in sorted((root / "assets" / "sounds").glob("*.mp3")):
+        y, _ = librosa.load(p, sr=SR_HI, mono=True)
+        y = _trim(y)  # mp3 앞뒤에 붙는 인코더 무음
+        # 키운 파일도 mp3를 거치면 −14 dBFS 근처로 잰다. 키우기 전은 −20 근처라 −16에서 가른다
+        if active_rms_db(y, SR_HI) >= APP_RMS_DB - 4:
+            continue
+        p.write_bytes(_mp3_bytes(master(y, SR_HI)))
+        n += 1
+    return n
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="sounds.csv + 원본 → sounds.json · mp3 · sound-assets.ts")
     p.add_argument("--csv", type=Path, default=AI_DIR / "data" / "sounds.csv")
     p.add_argument("--app", type=Path, default=AI_DIR.parent / "app")
     p.add_argument("--synthetic", action="store_true", help="합성 소리로 실행. 출력은 ai/out/")
+    p.add_argument("--add", action="store_true",
+                   help="앱 sounds.json에 이미 있는 소리는 그대로 두고(원본 불필요) 새 id만 분석해 더한다")
+    p.add_argument("--remaster", action="store_true",
+                   help="원본 없이 앱의 mp3만 앱 음량(APP_RMS_DB)으로 다시 키운다. sounds.json은 그대로")
     args = p.parse_args(argv)
+    if args.remaster:
+        print(f"다시 키운 소리 {remaster(args.app)}개 → {args.app / 'assets' / 'sounds'}")
+        return 0
+    keep: list[dict] = []
     try:
         if args.synthetic:
             items, root = synthetic_rows(), AI_DIR / "out"
         else:
             sounds_dir = args.csv.parent / "sounds"
+            if args.add:
+                keep = json.loads((args.app / "src" / "data" / "sounds.json").read_text(encoding="utf-8"))["sounds"]
+            known = {s["id"] for s in keep}
             items = []
             for r in read_csv(args.csv):
+                if r["id"] in known:
+                    continue
                 try:
                     items.append((r, *load_audio(sounds_dir / r["file"])))
                 except Exception as e:
                     raise ValueError(f"{r['id']}: 읽기 실패({r['file']}): {e}") from e
             root = args.app
-        lib, waves = build(items, args.synthetic)
+        lib, waves = build(items, args.synthetic, keep)
         write_outputs(lib, waves, root)
         write_report(lib, AI_DIR / "reports", e2_scores())
     except ValueError as e:
