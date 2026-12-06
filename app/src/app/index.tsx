@@ -24,7 +24,7 @@ const TIME_RULE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const newAlarmId = () => `a_${Math.random().toString(36).slice(2, 10).padEnd(8, '0')}`; // 1절 알람 ID
 const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 // 실제 알람이 울리는 안드로이드 빌드(main 1f37dee 기준 preview d25b76d2) APK 파일. 빌드 페이지는 로그인해야 보여서 파일 주소를 쓴다
-const APK_PAGE = 'https://expo.dev/artifacts/eas/_AO6JZ5f6fgY4MyluMuxDVtIyUJQHqS_04j4ZzKlamc.apk';
+const APK_PAGE = 'https://expo.dev/artifacts/eas/1prgh5FECR_67j3ikDorsAOCjSbu0YoORJEwoRewd6Q.apk';
 
 /** 켜진 알람 중 가장 먼저 울릴 것과 남은 시간. ponytail: 화면이 다시 그려질 때만 갱신(1분 타이머 없음) */
 function nextRing(alarms: Alarm[]): { time: string; left: string } | null {
