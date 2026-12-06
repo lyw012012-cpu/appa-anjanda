@@ -100,7 +100,9 @@ export function releaseNativeRing(alarmId: string): Promise<void> {
 const MediaVolume = requireOptionalNativeModule<{ raiseTo(minFraction: number): number; restore(index: number): void }>(
   'MediaVolume',
 );
-const MEDIA_VOLUME_FLOOR = 0.5; // 최대의 절반. 단계 음량(0.4·0.7)은 이 위에서 곱해진다
+// 최대. 같은 때 라이브러리가 알람 볼륨을 최대로 고정하므로(enforceVolume 기본값) 앱 소리도 최대 위에서
+// 단계 음량만큼 곱해진다(C5). 0.5였을 때는 안전장치 알람음보다 훨씬 작았다(2026-12-06 사용 보고)
+const MEDIA_VOLUME_FLOOR = 1;
 let savedMediaVolume: number | null = null;
 
 /** 미디어 볼륨이 바닥값보다 낮으면 올린다. 여러 번 불러도 처음 값만 기억한다(잠결에 볼륨을 내리면 다시 올림) */

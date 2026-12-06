@@ -42,6 +42,7 @@ import type { PlayedStage, Stage, StateAnswer } from '@/types/contracts';
 // 재확인(followUp): 1단계 소리를 작게 틀고 "일어났어요"를 기다린다. ASK_SEC 안에 안 누르면 응답 없음 → 기본 알람음.
 const HOLD_SEC = 30;
 const HOLD_RENEW_MS = 20_000;
+const VOLUME_PIN_MS = 1_000; // 울리는 동안 볼륨 버튼으로 줄여도 이 안에 최대로 되돌린다(C5)
 const ASK_SEC = 60; // 상태 질문·재확인을 기다리는 시간 [가설](C10)
 
 type Phase = 'loading' | 'ringing' | 'asking' | 'recheck' | 'recheck_missed' | 'done';
@@ -73,6 +74,12 @@ export default function AlarmScreen() {
   const finished = useRef(false);
   const phaseRef = useRef<Phase>('loading'); // 비동기 catch에서 읽는 울림 종류
   const giveUpTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pin = useRef<ReturnType<typeof setInterval> | undefined>(undefined); // 미디어 볼륨 고정
+  // 앱 소리를 멈출 때마다: 볼륨 고정을 풀고 원래 볼륨으로
+  const unpinVolume = () => {
+    clearInterval(pin.current);
+    restoreMediaVolume();
+  };
 
   const currentIndex = () => base.current + (seq.current?.currentStep() ?? 0);
   // 끝나면 첫 화면으로. 재확인·스누즈가 다시 울릴 때 이 화면이 남아 있으면 새로 열리지 않기 때문(_layout)
@@ -169,10 +176,8 @@ export default function AlarmScreen() {
       setInfo(
         demo ? plan.reason : `${held ? '기본 알람음 hold 중' : '기본 알람음 hold 실패'} · 미디어 볼륨 ${volume}\n${plan.reason}`,
       );
-      renew = setInterval(() => {
-        raiseMediaVolume(); // 잠결에 볼륨을 내렸으면 다시 올린다
-        hold();
-      }, HOLD_RENEW_MS);
+      renew = setInterval(hold, HOLD_RENEW_MS);
+      pin.current = setInterval(raiseMediaVolume, VOLUME_PIN_MS); // 잠결에 볼륨을 내렸으면 바로 다시 올린다
       const handle = await playSequence(steps.current.slice(base.current), (j) => {
         const i = base.current + j;
         if (j > 0 && r.kind !== 'recheck') closeStage(i - 1, 'next');
@@ -180,7 +185,7 @@ export default function AlarmScreen() {
         setStep(i);
         if (i >= steps.current.length) {
           clearInterval(renew);
-          restoreMediaVolume(); // 안전장치는 알람 볼륨으로 울린다
+          unpinVolume(); // 안전장치는 알람 볼륨으로 울린다
           release();
           if (r.kind === 'recheck') {
             // 재확인에 응답 없음 → 다시 잠듦으로 기록하고 기본 알람음으로 깨운다(C5)
@@ -197,7 +202,7 @@ export default function AlarmScreen() {
     })().catch((e) => {
       // 소리 로드 실패 등: 앱 소리를 포기하고 기본 알람음(안전장치)으로. 알람은 실패해도 울려야 한다
       clearInterval(renew);
-      restoreMediaVolume();
+      unpinVolume();
       release();
       if (cancelled) return;
       setInfo(`앱 소리 실패 → 기본 알람음: ${e}`);
@@ -213,7 +218,7 @@ export default function AlarmScreen() {
       clearInterval(renew);
       clearTimeout(giveUpTimer.current);
       seq.current?.stop();
-      restoreMediaVolume();
+      unpinVolume();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nativeId, demoKind]);
@@ -225,7 +230,7 @@ export default function AlarmScreen() {
   const stopRinging = () => {
     clearTimeout(giveUpTimer.current);
     seq.current?.stop();
-    restoreMediaVolume();
+    unpinVolume();
   };
 
   const dismiss = () => {
