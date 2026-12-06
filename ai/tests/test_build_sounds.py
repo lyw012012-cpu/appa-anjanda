@@ -37,6 +37,16 @@ def test_loudness_ignores_gaps():
     assert abs(active_rms_db(a, SR) - (-20)) <= 0.5
 
 
+def test_master_louder_peak_safe_idempotent():
+    from src.build_sounds import APP_RMS_DB, PEAK_DB, master
+
+    y = normalize(chime(), SR, "c")  # 감쇠하는 종소리: 피크가 커서 이득만으로는 못 키움
+    m = master(y, SR)
+    assert abs(active_rms_db(m, SR) - APP_RMS_DB) <= 0.5
+    assert 20 * np.log10(np.abs(m).max()) <= PEAK_DB + 1e-3
+    assert np.abs(master(m, SR) - m).max() < 0.05
+
+
 def test_peak_limited():
     y = normalize(square(520) * 0.01, SR, "x")
     assert 20 * np.log10(np.abs(y).max()) <= -1.0 + 1e-6
